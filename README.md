@@ -1,154 +1,118 @@
-# Frequency Meter (Discrete-IC Design)
+# Auto-Ranging Frequency Meter
 
-> A 4-digit digital frequency counter built entirely from logic ICs (no microcontroller, no firmware), designed in **KiCad** and simulated in **Proteus**. A Schmitt-trigger input stage conditions the signal, a 10 MHz oscillator generates the gate times with **auto-ranging**, decade counters count pulses during the gate, and 4511 latch/decoder/drivers show the result with the correct **decimal point** on four 7-segment displays. Tested from **1 Hz to 10 MHz**.
+An auto-ranging digital frequency meter, built two ways for the ICs course (Faculty of Engineering, Cairo University):
 
-![Status](https://img.shields.io/badge/status-tested%2C%20PCB%20in%20progress-brightgreen) ![KiCad](https://img.shields.io/badge/design-KiCad-blue) ![Proteus](https://img.shields.io/badge/simulation-Proteus-purple) ![Logic](https://img.shields.io/badge/logic-74xx%20%2F%204xxx-orange) ![License](https://img.shields.io/badge/license-CU-lightgrey)
-
-## Overview
-
-The meter uses **direct (gated) counting**: `f = N / T_gate`. A 10 MHz timebase is divided down through cascaded decade counters to produce accurate gate intervals. While the gate is open, input pulses are counted by BCD decade counters; at gate close the count is latched into the display decoders and the counters are cleared for the next cycle.
-
-| Gate time | Resolution | Full-scale (4 digits, 9999 counts) |
+| | Version A: Discrete logic | Version B: ATmega32A |
 |---|---|---|
-| 1 s | 1 Hz | 9.999 kHz |
-| 0.1 s | 10 Hz | 99.99 kHz |
-| 10 ms | 100 Hz | 999.9 kHz |
-| 1 ms | 1 kHz | 9.999 MHz |
+| Brain | 19 ICs, all HC family (CD4511 drivers), no firmware | ATmega32A, 16 MHz |
+| Display | Four 7-segment digits plus Hz / kHz / MHz LEDs | 16x2 LCD with I2C backpack |
+| Range | Designed for 1 Hz to 10 MHz | 0.25 Hz to 8 MHz |
+| Auto-ranging | Hardware (up/down counter picks the gate time) | Firmware (probe, then count or time one period) |
+| Status | Built on breadboard and PCB | Built on breadboard and PCB |
 
-<!-- EDIT: keep only the gate times your design actually offers; full-scale = 9999 / T_gate -->
+![Discrete PCB](images/pcb-discrete.jpg) ![ATmega PCB](images/pcb-atmega.jpg)
 
-## Features
+## How it works
 
-- Pure digital-logic design: **26 ICs**, no microcontroller or firmware
-- Crystal-based timebase: **10 MHz active oscillator** (accuracy set by oscillator tolerance, ±1 count)
-- **4-digit** 7-segment readout (KCSC02-105), latched, flicker-free
-- **Auto-ranging:** gate time switches automatically to keep the reading in range
-- **Automatic decimal point** placement for the selected range
-- **Schmitt-trigger input stage:** clean edges from slow, noisy or sine inputs <!-- EDIT: implementation (IC / discrete) -->
-- **Tested from 1 Hz to 10 MHz**
-- On-board **5 V** regulation (L7805)
-- Full KiCad project (schematic, DIP footprints, netlist-verified inventory) plus a **Proteus** schematic / simulation
-- **PCB layout in progress**
-
-## Bill of Materials (ICs)
-
-Quantities are from the validated KiCad netlist (see [`docs/IC_Inventory.xlsx`](docs/IC_Inventory.xlsx)).
-
-| IC | Qty | Refs | Package | Function |
-|---|---|---|---|---|
-| 74HC390 | 7 | U2, U3, U4, U8, U10, U11, U17 | DIP-16 | Dual decade counter (timebase divider chain + pulse counting) |
-| 4511 | 4 | U9, U14, U16, U23 | DIP-16 | BCD → 7-segment latch / decoder / driver, one per digit |
-| 74LS08 | 4 | U7, U12, U13, U21 | DIP-14 | Quad 2-input AND (gating / control logic) |
-| 74HC74 | 3 | U6, U19, U20 | DIP-14 | Dual D flip-flop (gate / control sequencing) |
-| 74LS04 | 3 | U15, U26, U27 | DIP-14 | Hex inverter |
-| 74HC151 | 1 | U5 | DIP-16 | 8-to-1 multiplexer |
-| 74HC238 | 1 | U25 | DIP-16 | 3-to-8 decoder / demultiplexer |
-| 74LS193 | 1 | U22 | DIP-16 | Synchronous 4-bit up/down counter |
-| 74260 | 1 | U18 | DIP-14 | Dual 5-input NOR (custom KiCad symbol: gate 1 pins 1,2,3,12,13 → 5; gate 2 pins 4,8,9,10,11 → 6; GND 7, VCC 14) |
-| L7805CV | 1 | U28 | TO-220 | 5 V linear regulator |
-| **Total** | **26** | | | |
-
-**Non-IC parts:** 4 × KCSC02-105 7-segment displays (U24, U29, U30, U31); 1 × 10 MHz 4-pin active oscillator Y1 (SMD, 3.2 × 2.5 mm).
-
-<!-- EDIT: confirm the role of U5 (74HC151), U25 (74HC238), U22 (74LS193) in your schematic, e.g. "U5 selects the gate time", "U25 drives decimal point / range LEDs" -->
-
-### Part-family notes
-
-Some schematic Value fields differ from the KiCad library symbol; confirm the exact family before buying parts or fabricating a PCB:
-
-- **74390:** library symbol is 74LS390, schematic value says 74HC390 (all 7 ICs).
-- **74151:** library symbol 74LS151, schematic value 74HC151.
-- **7408 / 74LS08:** values read `7408`, `AND` or `AND gate`; library part is 74LS08.
-- **7474:** U19 and U20 are labelled `7474` but use the 74HC74 symbol (U6 is `74HC74`).
-- **Inverters:** U15, U26, U27 are labelled generic `NOT`; library part is 74LS04.
-- **4511:** no family/manufacturer suffix (CD4511 / MC14511 / 74HC4511).
-- **Mixed LS / HC / CMOS 4000-series** at 5 V: check input thresholds and drive levels where LS outputs feed HC/CMOS inputs.
-- **L7805CV:** confirm input voltage, load current and heatsinking (TO-220).
-
-## Circuit Description
-
-1. **Input conditioning:** a Schmitt-trigger stage squares up the input into clean logic-level edges (hysteresis rejects noise and slow edges).
-2. **Timebase:** Y1 (10 MHz) feeds a chain of 74HC390 decade counters that divide it down to the gate frequencies.
-3. **Auto-range & decimal point:** control logic (mux, decoder, flip-flops, gates) picks the gate time that keeps the count in range and drives the matching decimal point. <!-- EDIT: describe how overrange / underrange is detected and which ICs do it -->
-4. **Counting:** with the gate open, input pulses ripple through cascaded BCD decade counters.
-5. **Latch & display:** at gate close, the count is latched into the four 4511 drivers (internal latch) and shown on the 7-segment displays.
-6. **Reset:** counters are cleared before the next gate opens.
-7. **Power:** L7805CV regulates the supply to 5 V for all logic.
-
-## Repository Structure
+A frequency meter counts input pulses during a known gate time:
 
 ```
-frequency-meter/
-├── <project>.kicad_pro      # KiCad project
-├── <project>.kicad_sch      # Schematic
-├── <project>.kicad_pcb      # PCB layout (if any)
-├── libs/                    # Custom symbols (e.g. Clock_Reconstruction:74260)
-├── proteus/
-│   └── <project>.pdsprj     # Proteus schematic / simulation
-├── docs/
-│   ├── IC_Inventory.xlsx    # Netlist-verified IC inventory
-│   └── schematic.pdf
-└── README.md
+frequency = pulses counted / gate time
 ```
-<!-- EDIT: match your real folder layout -->
 
-## Getting Started
+With four digits the display holds up to 9999 counts, so the meter picks a gate time that keeps the reading in range:
 
-### KiCad (schematic / PCB)
+| Gate time | Full scale (4 digits) |
+|---|---|
+| 1 s | 9.999 kHz |
+| 0.1 s | 99.99 kHz |
+| 10 ms | 999.9 kHz |
+| 1 ms | 9.999 MHz |
 
-1. Install [KiCad](https://www.kicad.org/). <!-- EDIT: version -->
-2. Clone the repo and open the `.kicad_pro` file:
-   ```bash
-   git clone https://github.com/mohamedahmedshafeek9-ui/frequency-meter.git
-   ```
-3. If KiCad reports a missing 74260 symbol, add the custom `Clock_Reconstruction` symbol library.
+## Version A: discrete logic
 
-### Proteus (simulation)
+Block diagram: `images/block-diagram.png`
 
-1. Open `proteus/<project>.pdsprj` in Proteus. <!-- EDIT: filename / version -->
-2. Set the input generator to the test frequency (1 Hz – 10 MHz) and run the simulation.
-3. Read the value and decimal point on the four 7-segment displays.
+1. **Time base:** a 10 MHz crystal oscillator feeds 74HC390 dividers (1 MHz down to 1 Hz). A 74HC151 8-to-1 multiplexer picks one tap (1 Hz, 10 Hz, 100 Hz, 1 kHz, 10 kHz, 100 kHz, 1 MHz, 10 MHz) using select lines AUTO0 to AUTO2. A 74HC74 D flip-flop turns it into a clean gate (Q and Q-bar). The divider reset pins are tied to GND so the chain runs freely.
+2. **Input:** a potentiometer attenuator, then a 74HC14 Schmitt trigger that squares the signal. A 74HC08 AND gate passes pulses only while the gate is open.
+3. **Counters:** four BCD decade counters (74HC390), falling-edge clocked and cascaded. All master-reset pins come from the CLEAR signal.
+4. **Auto switch:** the four bits of the top digit go to a 74260 (dual 5-input NOR, one input at GND). Top digit zero means the reading is too small, so the gate gets 10x longer. Overflow (top digit falls from 1 to 0) is inverted into a rising edge, through a D flip-flop, for the UP input, so the gate gets 10x shorter. A 74HC193 up/down counter steps the range; its outputs O0 to O2 drive the multiplexer select lines and the decimal point block.
+5. **Clear and latch:** one 74HC123 (two one-shots) sets the order. When the gate closes, the first one-shot freezes the display decoders so the number holds. Then the second one-shot sends CLEAR to the counters and resets the auto-range flip-flop. The next gate then opens. Latch always happens before clear.
+6. **Decoders and display:** four CD4511 BCD-to-7-segment decoders drive four common-cathode displays. A single resistor on the shared cathode was tested and works (brightness varies slightly with the number of lit segments).
+7. **Decimal point and unit LEDs:** a 74HC238 decoder driven by O0 to O2, plus diodes, places the decimal point and lights Hz, kHz or MHz.
+8. **Power:** 9 V input with a switch, a linear 5 V regulator, 100 nF decoupling on every IC, unused inputs tied to GND and unused outputs left open.
 
-### Building the hardware
+### Parts list (19 ICs)
 
-1. Power the circuit from a DC supply suitable for the L7805CV (typically 7–12 V in, 5 V out).
-2. Connect the signal source to the input with **common ground**. Logic inputs tolerate only **0 V to V_CC**; use a series resistor with clamp diodes for anything beyond that.
-3. Decouple every IC with a **100 nF** capacitor close to its supply pins.
-
-## Design Notes
-
-- **Range limit:** the 4-digit display holds 9999 counts; auto-ranging shortens the gate as the input frequency rises.
-- **±1 count error:** inherent to gated counting, worst at low frequencies; a longer gate reduces the relative error.
-- **Maximum input frequency** is limited by the slowest counter in the input path (74LS ≈ 25–30 MHz, 74HC ≈ tens of MHz at 5 V).
-
-## Results / Testing
-
-Tested across **1 Hz to 10 MHz** against a function generator. <!-- EDIT: name your reference instrument -->
-
-| Applied frequency | Displayed | Error |
+| IC | Qty | Role |
 |---|---|---|
-| 1 Hz | <...> | <...> |
-| 10 Hz | <...> | <...> |
-| 100 Hz | <...> | <...> |
-| 1 kHz | <...> | <...> |
-| 10 kHz | <...> | <...> |
-| 100 kHz | <...> | <...> |
-| 1 MHz | <...> | <...> |
-| 10 MHz | <...> | <...> |
+| CD4511 | 4 | BCD to 7-segment decoder and driver |
+| 74HC390 | 6 | Dividers and BCD counters |
+| 74HC74 | 1 | Gate and auto-range D flip-flops |
+| 74HC08 | 1 | Gating AND |
+| 74HC04 | 1 | Inverter |
+| 74HC123 | 1 | Latch and clear one-shots |
+| 74HC193 | 1 | Up/down range counter |
+| 74HC238 | 1 | Decimal point and LED decoder |
+| 74HC151 | 1 | Gate-time multiplexer |
+| 74260 | 1 | 5-input NOR, top-digit zero detect |
+| 74HC14 | 1 | Schmitt trigger input |
 
-<!-- EDIT: fill in measured values -->
+Other parts: 10 MHz crystal oscillator (4-pin), four common-cathode 7-segment displays, 5 V regulator, potentiometer, BNC socket, push button, 12 small-signal diodes, 3 LEDs, DIP sockets, battery holder, resistors (150 ohm x1, 2 kohm x2) and capacitors (100 nF x9, 10 nF x2). A spreadsheet is in `docs/parts-list.xlsx`.
 
-## Roadmap
+## Version B: ATmega32A
 
-- [x] Auto-ranging, automatic decimal point, Schmitt-trigger input
-- [x] Verified from 1 Hz to 10 MHz
-- [ ] PCB layout and fabrication (in progress)
+- ATmega32A with a 16 MHz oscillator can on XTAL1, a 74HC14 Schmitt trigger, an input potentiometer, a 5 V regulator, and a 16x2 LCD on I2C (backpack address `0x27`, use `0x3F` for some backpacks).
+- The input goes to **PB1 (T1)** for pulse counting and **PD2 (INT0)** for period timing. The LCD uses **PC0 (SCL)** and **PC1 (SDA)** through the hardware TWI.
+- The oscillator is an external clock, so set the fuse bits to external clock (CKSEL = 0000) or the chip will ignore XTAL1.
+
+**Firmware logic**
+
+1. A 100 ms probe counts pulses on Timer1.
+2. At 1000 pulses or more (10 kHz and above), **High Gate** mode counts for 1 s and shows kHz or MHz.
+3. Below 10 kHz, **Low Period** mode times one period between two INT0 rising edges (Timer1 prescaler 64, 4 us per tick), so frequency = 1 / period, shown with millihertz resolution. It times out after about 4 s.
+4. Timer1's external clock input is limited to half the CPU clock, so the upper limit is 8 MHz.
+
+Firmware source: `firmware/main.c` (add yours here). Build with `avr-gcc -mmcu=atmega32 -DF_CPU=16000000UL -Os main.c -o main.elf`.
+
+## Schematics and PCBs
+
+KiCad schematics, one sheet per block, are in `schematics/`. PCB photos are in `images/`.
+
+## Using it
+
+1. Power with 9 V (the regulator makes 5 V) and switch on.
+2. Connect the signal to the BNC input and the ground clip to the circuit ground.
+3. Large signals: turn the potentiometer down until the reading is stable. Small signals below roughly 1.5 V peak-to-peak may not cross the Schmitt trigger thresholds and will read zero.
+4. Never exceed the supply range at the input (about 0 V to 5 V at the Schmitt trigger).
+
+## Results
+
+Observed on hardware: `3.521 kHz` in Low Period mode (ATmega PCB) and `5.003 MHz` in High Gate mode (ATmega breadboard).
+
+| Generator setting | Meter reading | Error |
+|---|---|---|
+| [fill in] | [fill in] | [fill in] |
+
+## Known limitations
+
+- Every counter has a plus or minus 1 count error (plus or minus 1 / gate time in Hz), which is largest in the shortest gates.
+- The discrete version uses ripple counters, whose propagation delay limits the top frequency.
+- Weak signals are not read, because there is no built-in amplifier by design.
+
+## Repository layout (suggested)
+
+```
+images/       photos and block diagram
+schematics/   KiCad sheets and exports
+firmware/     main.c for the ATmega32A
+docs/         parts-list.xlsx, timing diagram, notes
+```
+
+## Team
+
+[Team names]. Course: ICs, Faculty of Engineering, Cairo University.
 
 ## License
 
-
-
-## Author
-
-**Mohamed Ahmed Shafeek** — [@mohamedahmedshafeek9-ui](https://github.com/mohamedahmedshafeek9-ui)
-Faculty of Engineering, Cairo University — Electronics & Electrical Communications
+[Choose a license]

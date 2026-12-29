@@ -1,0 +1,250 @@
+#define F_CPU 16000000UL
+#include <avr/io.h>
+#include <avr/interrupt.h>
+#include <util/delay.h>
+#include <stdio.h>
+
+// Change to 0x3F if your PCF8574A backpack uses 0x3F instead of 0x27
+#define LCD_I2C_ADDR 0x27
+
+// PCF8574 to HD44780 pin mapping (standard backpack layout)
+#define LCD_RS 0x01
+#define LCD_EN 0x04
+#define LCD_BL 0x08
+
+// ==========================================
+// BUILT-IN HARDWARE TWI (I2C) DRIVER
+// ==========================================
+void i2c_init(void) {
+    TWSR = 0x00; // Prescaler = 1
+    TWBR = 72;   // 100 kHz I2C clock at F_CPU = 16 MHz
+    TWCR = (1 << TWEN);
+}
+
+void i2c_start(void) {
+    TWCR = (1 << TWINT) | (1 << TWSTA) | (1 << TWEN);
+    while (!(TWCR & (1 << TWINT)));
+}
+
+void i2c_stop(void) {
+    TWCR = (1 << TWINT) | (1 << TWSTO) | (1 << TWEN);
+    _delay_us(50);
+}
+
+void i2c_write(uint8_t data) {
+    TWDR = data;
+    TWCR = (1 << TWINT) | (1 << TWEN);
+    while (!(TWCR & (1 << TWINT)));
+}
+
+// ==========================================
+// BUILT-IN I2C 16x2 LCD DRIVER
+// ==========================================
+void lcd_expander_write(uint8_t data) {
+    i2c_start();
+    i2c_write((LCD_I2C_ADDR << 1) | 0); // Write mode
+    i2c_write(data | LCD_BL);           // Keep backlight ON
+    i2c_stop();
+}
+
+void lcd_pulse_enable(uint8_t data) {
+    lcd_expander_write(data | LCD_EN);
+    _delay_us(1);
+    lcd_expander_write(data & ~LCD_EN);
+    _delay_us(50);
+}
+
+void lcd_write_nibble(uint8_t nibble, uint8_t mode) {
+    uint8_t data = (nibble & 0xF0) | mode;
+    lcd_expander_write(data);
+    lcd_pulse_enable(data);
+}
+
+void lcd_send_byte(uint8_t val, uint8_t mode) {
+    lcd_write_nibble(val & 0xF0, mode);
+    lcd_write_nibble((val << 4) & 0xF0, mode);
+}
+
+void lcd_cmd(uint8_t cmd) {
+    lcd_send_byte(cmd, 0);
+    if (cmd == 0x01 || cmd == 0x02) {
+        _delay_ms(2);
+    }
+}
+
+void lcd_char(char c) {
+    lcd_send_byte((uint8_t)c, LCD_RS);
+}
+
+void lcd_init(void) {
+    _delay_ms(50);
+    lcd_expander_write(0x00);
+    _delay_ms(20);
+
+    // 4-bit initialization sequence
+    lcd_write_nibble(0x30, 0);
+    _delay_ms(5);
+    lcd_write_nibble(0x30, 0);
+    _delay_us(150);
+    lcd_write_nibble(0x30, 0);
+    _delay_us(150);
+    lcd_write_nibble(0x20, 0);
+    _delay_us(150);
+
+    lcd_cmd(0x28); // 4-bit mode, 2 lines, 5x8 font
+    lcd_cmd(0x0C); // Display ON, Cursor OFF
+    lcd_cmd(0x06); // Increment cursor
+    lcd_cmd(0x01); // Clear display
+}
+
+void lcd_set_cursor(uint8_t row, uint8_t col) {
+    uint8_t row_offsets[] = {0x00, 0x40};
+    lcd_cmd(0x80 | (col + row_offsets[row & 0x01]));
+}
+
+void lcd_print(const char *str) {
+    while (*str) {
+        lcd_char(*str++);
+    }
+}
+
+// ==========================================
+// AUTO-RANGING FREQUENCY MEASUREMENT LOGIC
+// ==========================================
+volatile uint32_t t1_overflows = 0;
+volatile uint32_t edge_start = 0;
+volatile uint32_t edge_end = 0;
+volatile uint8_t capture_state = 0; // 0=idle, 1=wait 1st, 2=wait 2nd, 3=done
+
+ISR(TIMER1_OVF_vect) {
+    t1_overflows++;
+}
+
+// External Interrupt 0 on Pin 16 (PD2 / INT0) for Low Frequency Period Mode
+ISR(INT0_vect) {
+    uint32_t current_ticks = (t1_overflows << 16) | TCNT1;
+    if (capture_state == 1) {
+        edge_start = current_ticks;
+        capture_state = 2;
+    } else if (capture_state == 2) {
+        edge_end = current_ticks;
+        capture_state = 3;
+        GICR &= ~(1 << INT0); // Disable INT0 until next measurement
+    }
+}
+
+// Count hardware pulses on Pin 2 (PB1 / T1) over a fixed millisecond window
+uint32_t count_pulses_gate(uint16_t gate_ms) {
+    TCCR1A = 0;
+    TCCR1B = 0;
+    TCNT1 = 0;
+    t1_overflows = 0;
+    TIFR |= (1 << TOV1); // Clear pending overflow flag
+    TIMSK |= (1 << TOIE1);
+
+    // External clock source on T1 (Pin 2), rising edge
+    TCCR1B = (1 << CS12) | (1 << CS11) | (1 << CS10);
+
+    for (uint16_t i = 0; i < gate_ms; i++) {
+        _delay_ms(1);
+    }
+
+    TCCR1B = 0; // Stop Timer1
+    TIMSK &= ~(1 << TOIE1);
+
+    return (t1_overflows << 16) | TCNT1;
+}
+
+// Measure exact period between two rising edges on Pin 16 (PD2 / INT0)
+uint64_t measure_low_freq_mHz(void) {
+    TCCR1A = 0;
+    TCCR1B = 0;
+    TCNT1 = 0;
+    t1_overflows = 0;
+    capture_state = 1;
+
+    // Trigger INT0 on rising edge
+    MCUCR |= (1 << ISC01) | (1 << ISC00);
+    GIFR |= (1 << INTF0);
+    GICR |= (1 << INT0);
+
+    // Start Timer1 with Prescaler 64 (250 kHz = 4 us per tick)
+    TIFR |= (1 << TOV1);
+    TIMSK |= (1 << TOIE1);
+    TCCR1B = (1 << CS11) | (1 << CS10);
+
+    // Timeout after ~4.2 seconds (16 overflows at 250 kHz)
+    while (capture_state != 3 && t1_overflows < 16) {
+        // Wait for interrupts
+    }
+
+    TCCR1B = 0;
+    GICR &= ~(1 << INT0);
+    TIMSK &= ~(1 << TOIE1);
+
+    if (capture_state != 3 || edge_end <= edge_start) {
+        return 0; // Timeout or no signal
+    }
+
+    uint32_t period_ticks = edge_end - edge_start;
+    return 250000000ULL / period_ticks; // Result in milli-Hertz (mHz)
+}
+
+int main(void) {
+    char line1[17];
+    char line2[17];
+
+    // Configure T1 (PB1 / Pin 2) and INT0 (PD2 / Pin 16) as inputs
+    DDRB &= ~(1 << PB1);
+    DDRD &= ~(1 << PD2);
+
+    i2c_init();
+    lcd_init();
+    sei();
+
+    lcd_set_cursor(0, 0);
+    lcd_print("Freq Meter Ready");
+    lcd_set_cursor(1, 0);
+    lcd_print("0.25Hz - 8MHz   ");
+    _delay_ms(1000);
+
+    while (1) {
+        // Step 1: Fast 100 ms sample to choose range
+        uint32_t probe_pulses = count_pulses_gate(100);
+
+        if (probe_pulses >= 1000) {
+            // HIGH-FREQUENCY MODE (>= 10 kHz): Full 1-second hardware gate
+            uint32_t freq_Hz = count_pulses_gate(1000);
+            snprintf(line2, sizeof(line2), "Range: High Gate");
+
+            if (freq_Hz >= 1000000UL) {
+                snprintf(line1, sizeof(line1), "F: %lu.%03lu MHz  ",
+                         freq_Hz / 1000000UL, (freq_Hz % 1000000UL) / 1000UL);
+            } else {
+                snprintf(line1, sizeof(line1), "F: %lu.%03lu kHz  ",
+                         freq_Hz / 1000UL, freq_Hz % 1000UL);
+            }
+        } else {
+            // LOW-FREQUENCY MODE (< 10 kHz): Period measurement in milli-Hertz
+            uint64_t freq_mHz = measure_low_freq_mHz();
+            snprintf(line2, sizeof(line2), "Range: Low Per. ");
+
+            if (freq_mHz == 0) {
+                snprintf(line1, sizeof(line1), "F: 0.000 Hz     ");
+            } else if (freq_mHz >= 1000000ULL) {
+                snprintf(line1, sizeof(line1), "F: %lu.%03lu kHz  ",
+                         (uint32_t)(freq_mHz / 1000000ULL),
+                         (uint32_t)((freq_mHz % 1000000ULL) / 1000ULL));
+            } else {
+                snprintf(line1, sizeof(line1), "F: %lu.%03lu Hz   ",
+                         (uint32_t)(freq_mHz / 1000ULL),
+                         (uint32_t)(freq_mHz % 1000ULL));
+            }
+        }
+
+        lcd_set_cursor(0, 0);
+        lcd_print(line1);
+        lcd_set_cursor(1, 0);
+        lcd_print(line2);
+    }
+}
